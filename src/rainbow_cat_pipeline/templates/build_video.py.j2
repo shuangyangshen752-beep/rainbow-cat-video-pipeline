@@ -1,0 +1,372 @@
+"""Build Episode {{ episode_num }} video — preflight pipeline + talking head + BGM + SFX + subtitles."""
+import json
+import os
+import subprocess
+import shutil
+import tempfile
+import sys
+
+import numpy as np
+import soundfile as sf
+from scipy import signal as sp_signal
+
+from rainbow_cat_pipeline.config import load_config
+from rainbow_cat_pipeline.pipeline.preflight import check_images, ask_build_config, validate_video
+from rainbow_cat_pipeline.audio.sfx_library import render_sfx
+from rainbow_cat_pipeline.audio.bgm_mixer import render_bgm
+
+# ===== Episode setup =====
+BASE = r"{{ episode_dir }}"
+config = load_config(os.path.dirname(BASE))
+ep = config.episode_paths(BASE)
+
+IMG_DIR = ep["images"]
+AUD_DIR = ep["audio"]
+OUTPUT = os.path.join(BASE, "{{ episode_short_name }}_彩虹喵.mp4")
+TEMP_DIR = ep["temp_build"]
+NORM_DIR = ep["norm_imgs"]
+TALKING_HEAD_DIR = ep["talking_head"]
+
+PREVIEW_SCENES = 0
+if "--preview" in sys.argv:
+    PREVIEW_SCENES = 2
+elif any(a.startswith("--preview=") for a in sys.argv):
+    for a in sys.argv:
+        if a.startswith("--preview="):
+            PREVIEW_SCENES = int(a.split("=")[1])
+
+if os.path.exists(TEMP_DIR):
+    shutil.rmtree(TEMP_DIR)
+os.makedirs(TEMP_DIR, exist_ok=True)
+os.makedirs(NORM_DIR, exist_ok=True)
+
+with open(os.path.join(BASE, "脚本.json"), "r", encoding="utf-8") as f:
+    script = json.load(f)
+
+TARGET_W = config.video.target_w
+TARGET_H = config.video.target_h
+TARGET_FPS = config.video.target_fps
+
+# ====== Checkpoint 2: Image brightness ======
+brightness_data = check_images(script["scenes"], IMG_DIR, NORM_DIR, auto_fix=True)
+
+# ====== Checkpoint 3: Build config ======
+build_cfg = ask_build_config(script["title"], overrides={
+    "transition": config.build.transition_type,
+    "transition_dur": config.build.transition_dur,
+    "font_name": config.build.font_name,
+    "font_size": config.build.font_size,
+    "font_color": config.build.font_color,
+    "outline_color": config.build.outline_color,
+    "outline_width": config.build.outline_width,
+    "silent_scene_pct": config.build.silent_scene_pct,
+    "silent_scene_max": config.build.silent_scene_max,
+})
+
+T = build_cfg["transition_dur"]
+
+# ===== Scene data =====
+scenes = []
+for s in script["scenes"]:
+    sid = s["id"]
+    img = brightness_data[sid].get("norm_path", os.path.join(IMG_DIR, f"scene_{sid:02d}.png"))
+    aud = os.path.join(AUD_DIR, f"scene_{sid:02d}.wav")
+    has_audio = os.path.exists(aud)
+    text = s.get("text_overlay", "") or s.get("dialogue", "")
+    dur = 0
+    if has_audio:
+        dur = sf.info(aud).duration
+    else:
+        dur = min(s.get("duration_sec", 4.0) * build_cfg["silent_scene_pct"],
+                  build_cfg["silent_scene_max"])
+    video_path = os.path.join(TALKING_HEAD_DIR, f"scene_{sid:02d}_talk.mp4")
+    is_video = os.path.exists(video_path)
+    scenes.append({
+        "id": sid, "img": img, "aud": aud, "dur": dur,
+        "text": text, "has_audio": has_audio,
+        "form": s.get("form", "人"),
+        "video_path": video_path if is_video else None,
+        "is_video": is_video,
+    })
+
+if PREVIEW_SCENES > 0:
+    scenes = scenes[:PREVIEW_SCENES]
+    print(f"[PREVIEW MODE] Rendering first {PREVIEW_SCENES} scenes only\n")
+
+# ===== Motion presets (from episode config YAML) =====
+import yaml
+with open(os.path.join(BASE, "episode_config.yaml"), "r", encoding="utf-8") as f:
+    ep_config = yaml.safe_load(f)
+
+MOTION_PRESETS = ep_config.get("motion_presets", {})
+SFX_ASSIGNMENTS = ep_config.get("sfx_assignments", [])
+
+def motion_preset(scene_id, dur, fps):
+    """Camera motion per scene, defined in episode YAML config."""
+    n_frames = int(max(dur, 0.5) * fps)
+    sid = int(scene_id)
+    if sid in MOTION_PRESETS:
+        p = MOTION_PRESETS[sid]
+        # Substitute N with n_frames in expressions
+        z_expr = p["z_expr"].replace("N", str(n_frames))
+        x_expr = p["x_expr"].replace("N", str(n_frames))
+        y_expr = p["y_expr"].replace("N", str(n_frames))
+        return z_expr, x_expr, y_expr, p.get("desc", "")
+    # Default Ken Burns
+    step = 0.05 / max(n_frames, 1)
+    return f"min(zoom+{step:.6f},1.05)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)", "Standard Ken Burns"
+
+
+# ===== Build video segments =====
+seg_files = []
+
+def _render_zoompan_segment(scene, seg_path):
+    z_expr, x_expr, y_expr, desc = motion_preset(scene["id"], scene["dur"], TARGET_FPS)
+    vf = (f"zoompan=z='{z_expr}':d=1:x='{x_expr}':y='{y_expr}':"
+          f"s={TARGET_W}x{TARGET_H}:fps={TARGET_FPS},format=yuv420p")
+    result = subprocess.run([
+        "ffmpeg", "-y", "-loop", "1", "-i", scene["img"],
+        "-vf", vf, "-t", str(scene["dur"]), "-r", str(TARGET_FPS),
+        "-pix_fmt", "yuv420p", "-an", seg_path
+    ], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return result.returncode == 0, desc
+
+
+for i, s in enumerate(scenes):
+    seg_path = os.path.join(TEMP_DIR, f"seg_{i:02d}.mp4")
+    seg_files.append(seg_path)
+    dur = s["dur"]
+    form_tag = "CAT" if s["form"] == "猫" else "HUM"
+
+    if s["is_video"]:
+        try:
+            vdur_str = subprocess.run([
+                "ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=duration", "-of", "csv=p=0",
+                s["video_path"]
+            ], capture_output=True, text=True, encoding="utf-8", errors="replace").stdout.strip()
+            vdur = float(vdur_str) if vdur_str else dur
+        except Exception:
+            vdur = dur
+
+        vdur = min(vdur, dur)
+        remaining = dur - vdur
+        tag = f"TALK {vdur:.1f}s"
+        if remaining > 0.05:
+            tag += f" + {remaining:.1f}s zoompan"
+        print(f"[{i+1}/{len(scenes)}] Scene {s['id']:02d} [{form_tag}/{tag}] ({dur:.1f}s)")
+
+        talk_seg = seg_path + ".talk.mp4"
+        result = subprocess.run([
+            "ffmpeg", "-y", "-i", s["video_path"],
+            "-vf", (f"scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=decrease,"
+                    f"pad={TARGET_W}:{TARGET_H}:(ow-iw)/2:(oh-ih)/2,"
+                    f"fps={TARGET_FPS},format=yuv420p"),
+            "-t", str(vdur), "-an", "-r", str(TARGET_FPS),
+            "-pix_fmt", "yuv420p", talk_seg
+        ], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+        if result.returncode != 0:
+            print(f"  WARNING: Talking head failed, falling back to full zoompan")
+            ok, _ = _render_zoompan_segment(s, seg_path)
+            if not ok:
+                raise RuntimeError(f"Fallback zoompan failed for scene {s['id']:02d}")
+        elif remaining > 0.05:
+            zoom_seg = seg_path + ".zoom.mp4"
+            s_zoom = dict(s); s_zoom["dur"] = remaining
+            ok, _ = _render_zoompan_segment(s_zoom, zoom_seg)
+            if not ok:
+                raise RuntimeError(f"Zoompan tail failed for scene {s['id']:02d}")
+            concat_list = os.path.join(TEMP_DIR, f"concat_{i:02d}.txt")
+            with open(concat_list, "w", encoding="utf-8") as fh:
+                fh.write(f"file '{talk_seg}'\nfile '{zoom_seg}'")
+            result = subprocess.run([
+                "ffmpeg", "-y", "-f", "concat", "-safe", "0",
+                "-i", concat_list, "-c:v", "libx264", "-crf", "18", "-preset", "fast",
+                "-an", "-pix_fmt", "yuv420p", seg_path
+            ], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            if result.returncode != 0:
+                raise RuntimeError(f"Concat failed: {(result.stderr or '')[-200:]}")
+            os.unlink(zoom_seg); os.unlink(talk_seg); os.unlink(concat_list)
+        else:
+            os.rename(talk_seg, seg_path)
+    else:
+        ok, desc = _render_zoompan_segment(s, seg_path)
+        print(f"[{i+1}/{len(scenes)}] Scene {s['id']:02d} [{form_tag}] — {desc} ({dur:.1f}s)")
+        if not ok:
+            raise RuntimeError(f"Failed segment {i:02d}")
+
+
+# ===== xfade page-turn chain =====
+n_segs = len(scenes)
+cumsum = 0.0
+offsets = [0.0]
+for s in scenes[:-1]:
+    cumsum += s["dur"]
+    offsets.append(cumsum)
+
+total_video_dur = cumsum + scenes[-1]["dur"] - (n_segs - 1) * T
+
+xfade_parts = []
+prev_label = "[0:v]"
+for i in range(1, n_segs):
+    offset = offsets[i] - i * T
+    label = f"[x{i}]"
+    xfade_parts.append(
+        f"{prev_label}[{i}:v]xfade=transition={build_cfg['transition']}:"
+        f"duration={T}:offset={offset:.3f}{label}"
+    )
+    prev_label = label
+
+xfade_filter = ";".join(xfade_parts)
+print(f"\nTransitions: {n_segs-1} x {T}s {build_cfg['transition']}, total video: {total_video_dur:.1f}s")
+
+video_filtered = os.path.join(TEMP_DIR, "video_filtered.mp4")
+subprocess.run([
+    "ffmpeg", "-y",
+    *[a for sf_path in seg_files for a in ("-i", sf_path)],
+    "-filter_complex", xfade_filter,
+    "-map", prev_label, "-pix_fmt", "yuv420p", "-an", video_filtered
+], capture_output=True, text=True, encoding="utf-8", errors="replace")
+
+
+# ===== Audio — Multi-track mixing =====
+audio_parts = []
+audio_sr = None
+for s in scenes:
+    if s["has_audio"]:
+        a, sr = sf.read(s["aud"])
+        if audio_sr is None: audio_sr = sr
+    else:
+        if audio_sr is None: audio_sr = 44100
+        a = np.zeros(int(s["dur"] * audio_sr))
+    audio_parts.append(a)
+
+dialogue_audio = np.zeros(int(total_video_dur * audio_sr))
+for i, a in enumerate(audio_parts):
+    start = int((offsets[i] - i * T) * audio_sr)
+    seg = a[:len(dialogue_audio) - start]
+    dialogue_audio[start:start+len(seg)] += seg
+
+# BGM
+print("Generating background music...")
+bgm_audio, bgm_sr = render_bgm(total_video_dur, style="lofi")
+if len(bgm_audio) > len(dialogue_audio):
+    bgm_audio = bgm_audio[:len(dialogue_audio)]
+elif len(bgm_audio) < len(dialogue_audio):
+    bgm_audio = np.pad(bgm_audio, (0, len(dialogue_audio) - len(bgm_audio)))
+
+duck_env = np.ones(len(dialogue_audio), dtype=np.float32) * 0.12
+fade_len = int(0.15 * audio_sr)
+for i, a in enumerate(audio_parts):
+    speech_start = int((offsets[i] - i * T) * audio_sr)
+    speech_end = speech_start + len(a)
+    if speech_start - fade_len >= 0:
+        for j in range(fade_len):
+            duck_env[speech_start - fade_len + j] = 0.12 - 0.08 * (j / fade_len)
+    if speech_start < len(duck_env):
+        duck_env[speech_start:min(speech_end, len(duck_env))] = 0.04
+    if speech_end + fade_len < len(duck_env):
+        for j in range(fade_len):
+            duck_env[speech_end + j] = 0.04 + 0.08 * (j / fade_len)
+
+bgm_mixed = bgm_audio[:len(duck_env)] * duck_env
+
+# SFX
+sfx_audio = np.zeros(len(dialogue_audio), dtype=np.float32)
+for sfx_entry in SFX_ASSIGNMENTS:
+    name = sfx_entry["name"]
+    start_time = offsets[sfx_entry["scene_offset_index"]] - sfx_entry["scene_offset_index"] * T + sfx_entry["time_offset"]
+    vol = sfx_entry.get("volume", 0.4)
+    try:
+        sfx, sfx_sr = render_sfx(name)
+        if sfx_sr != audio_sr:
+            sfx_len = int(len(sfx) / sfx_sr * audio_sr)
+            sfx = sp_signal.resample(sfx, sfx_len)
+        start_sample = int(start_time * audio_sr)
+        end_sample = min(start_sample + len(sfx), len(sfx_audio))
+        seg_len = end_sample - start_sample
+        if seg_len > 0:
+            sfx_audio[start_sample:end_sample] += sfx[:seg_len] * vol
+    except Exception as e:
+        print(f"  SFX '{name}' skipped: {e}")
+
+# Mix
+mixed = dialogue_audio + bgm_mixed + sfx_audio
+mx = np.max(np.abs(mixed))
+if mx > 0.98: mixed *= 0.98 / mx
+audio_path = os.path.join(TEMP_DIR, "full_audio.wav")
+sf.write(audio_path, mixed.astype(np.float32), audio_sr)
+print(f"Audio: {len(mixed)/audio_sr:.1f}s (dialogue + BGM + {len(SFX_ASSIGNMENTS)} SFX)")
+
+
+# ===== Subtitles =====
+ass_path = os.path.join(TEMP_DIR, "subs.ass")
+dialogue_lines = []
+for i, s in enumerate(scenes):
+    if not s["text"].strip(): continue
+    video_start = offsets[i] - i * T
+    video_end = video_start + s["dur"]
+    def ass_time(sec):
+        h = int(sec // 3600); m = int((sec % 3600) // 60)
+        sv = int(sec % 60); cs = int((sec % 1) * 100)
+        return f"{h}:{m:02d}:{sv:02d}.{cs:02d}"
+    dialogue_lines.append(
+        f"Dialogue: 0,{ass_time(video_start)},{ass_time(video_end)},Default,,0,0,0,,"
+        f"{s['text'].replace(chr(10), '\\N')}"
+    )
+
+font = build_cfg['font_name'] or 'Arial'
+ass_content = f"""[Script Info]
+Title: {{ episode_title }}
+ScriptType: v4.00+
+PlayResX: {TARGET_W}
+PlayResY: {TARGET_H}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,{font},{build_cfg['font_size']},{build_cfg['font_color']},&H000000FF,{build_cfg['outline_color']},&H80000000,0,0,0,0,100,100,2,0,1,{build_cfg['outline_width']},2.0,2,60,60,100,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+{chr(10).join(dialogue_lines)}
+"""
+with open(ass_path, "w", encoding="utf-8") as f:
+    f.write(ass_content)
+
+
+# ===== Final render =====
+temp_burn = os.path.join(tempfile.gettempdir(), f"rainbow_ep{{ episode_num }}")
+if os.path.exists(temp_burn): shutil.rmtree(temp_burn)
+os.makedirs(temp_burn, exist_ok=True)
+shutil.copy2(video_filtered, os.path.join(temp_burn, "video.mp4"))
+shutil.copy2(audio_path, os.path.join(temp_burn, "audio.wav"))
+shutil.copy2(ass_path, os.path.join(temp_burn, "subs.ass"))
+
+cwd = os.getcwd()
+os.chdir(temp_burn)
+result = subprocess.run([
+    "ffmpeg", "-y", "-i", "video.mp4", "-i", "audio.wav",
+    "-vf", "ass=subs.ass",
+    "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+    "-c:a", "aac", "-b:a", "192k",
+    "-shortest", OUTPUT
+], capture_output=True, text=True, encoding="utf-8", errors="replace")
+os.chdir(cwd)
+
+if result.returncode != 0:
+    print(f"  Final render ERROR: {(result.stderr or '')[-500:]}")
+    raise RuntimeError("Final render failed")
+
+# Post-build validation
+validate_video(OUTPUT)
+
+size_mb = os.path.getsize(OUTPUT) / (1024 * 1024)
+print(f"\nSize: {size_mb:.1f} MB, Transitions: {n_segs-1} page-turn")
+print(f"\nMotion per scene:")
+for s in scenes:
+    _, _, _, desc = motion_preset(s["id"], s["dur"], 25)
+    form_tag = "CAT" if s["form"] == "猫" else "HUM"
+    print(f"  Scene {s['id']:02d} [{form_tag}]: {desc}")

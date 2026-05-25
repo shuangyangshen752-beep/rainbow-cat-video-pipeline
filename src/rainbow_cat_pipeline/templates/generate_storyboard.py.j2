@@ -1,0 +1,114 @@
+"""
+Episode {{ episode_num }} Storyboard Generator — {{ episode_title }}
+Reads 脚本.json, validates prompts via preflight, generates via Kling API.
+"""
+import os
+import sys
+
+from rainbow_cat_pipeline.config import load_config
+from rainbow_cat_pipeline.pipeline.preflight import check_prompts, build_scene_prompt
+from rainbow_cat_pipeline.services.kling import KlingClient
+
+# ===== Episode setup =====
+BASE = r"{{ episode_dir }}"
+config = load_config(os.path.dirname(BASE))
+ep = config.episode_paths(BASE)
+
+SCRIPT_FILE = ep["script"]
+OUTPUT_DIR = ep["images"]
+TASKS_FILE = os.path.join(ep["images"], "tasks.json")
+
+# ===== Reference images =====
+REF_HUMAN_1 = config.ref_human_1
+REF_HUMAN_2 = config.ref_human_2 or config.ref_human_1
+REF_CAT_1 = config.ref_cat_1
+REF_CAT_2 = config.ref_cat_2 or config.ref_cat_1
+CLOSEUP_REF = config.closeup_ref_image or config.ref_human_1
+
+# ===== Episode-specific content (from episode_config.yaml) =====
+STYLE_3D = r"{{ episode_config.style_3d }}"
+CHAR_HUMAN = r"{{ episode_config.char_human }}"
+CHAR_CAT = r"{{ episode_config.char_cat }}"
+
+{% raw %}
+def is_cat_scene(scene):
+    return scene.get("form") == "猫"
+
+
+def select_reference(scene):
+    """Pick the best reference image based on scene framing and form."""
+    visual = scene.get("visual", "").lower()
+    is_cat = is_cat_scene(scene)
+    if is_cat:
+        if any(kw in visual for kw in ["close-up", "closeup", "peeking", "ears",
+                                         "face", "expression", "countdown", "squeezed"]):
+            return KlingClient.encode_image(REF_CAT_2) or KlingClient.encode_image(REF_CAT_1)
+        else:
+            return KlingClient.encode_image(REF_CAT_1) or KlingClient.encode_image(REF_CAT_2)
+    else:
+        if any(kw in visual for kw in ["close-up", "closeup", "face", "expression",
+                                         "freezing", "horror", "sweat", "eyes darting"]):
+            return KlingClient.encode_image(CLOSEUP_REF) or KlingClient.encode_image(REF_HUMAN_1)
+        else:
+            return KlingClient.encode_image(REF_HUMAN_1) or KlingClient.encode_image(REF_HUMAN_2)
+{% endraw %}
+
+
+def build_prompt(scene):
+    """Assemble Kling prompt using episode config."""
+    return build_scene_prompt(scene, EPISODE_CONFIG, STYLE_3D, CHAR_HUMAN, CHAR_CAT)
+
+
+# ===== Main =====
+def main():
+    import json
+
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    with open(SCRIPT_FILE, "r", encoding="utf-8") as f:
+        script = json.load(f)
+    scenes = script["scenes"]
+
+    # Checkpoint 1: Validate all prompts
+    if not check_prompts(scenes, build_prompt, max_chars=2500):
+        print("\n[ABORT] Fix prompt length errors before running generation!")
+        return
+
+    # Load episode config YAML
+    import yaml
+    config_path = os.path.join(BASE, "episode_config.yaml")
+    with open(config_path, "r", encoding="utf-8") as f:
+        global EPISODE_CONFIG
+        EPISODE_CONFIG = yaml.safe_load(f)
+
+    # Initialize Kling client
+    client = KlingClient(config.kling)
+
+    print("Loading reference images...")
+    for label, path in [("Human 1", REF_HUMAN_1), ("Human 2", REF_HUMAN_2),
+                         ("Cat 1", REF_CAT_1), ("Cat 2", REF_CAT_2),
+                         ("Closeup", CLOSEUP_REF)]:
+        exists = os.path.exists(path) if path else False
+        print(f"  {label}: {'OK' if exists else 'MISSING'} — {path}")
+
+    print(f"\n{'='*60}")
+    print(f"Episode {script['episode']}: {script['title']}")
+    print(f"Total scenes: {len(scenes)}")
+    print(f"Model: {config.kling.model}")
+    print(f"{'='*60}\n")
+
+    generated = client.generate_batch(
+        scenes=scenes,
+        build_prompt_fn=build_prompt,
+        select_ref_fn=select_reference,
+        output_dir=OUTPUT_DIR,
+        tasks_file=TASKS_FILE,
+        skip_existing=True,
+    )
+
+    print(f"\nDone! {generated}/{len(scenes)} scenes ready.")
+    print(f"Output: {OUTPUT_DIR}")
+
+
+if __name__ == "__main__":
+    main()

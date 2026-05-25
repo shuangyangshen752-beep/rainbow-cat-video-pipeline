@@ -1,0 +1,111 @@
+style_3d: Pixar-style 3D CGI animation, photorealistic rendering, volumetric lighting, subsurface scattering, 8K, cinematic
+  depth of field, NOT 2D anime.
+char_human: Rainbow-haired girl (pink/blue/purple/yellow gradient hair), Pixar-style 3D, expressive face.
+char_cat: Tiny fluffy rainbow-colored cat (pink/blue/purple/yellow fur), big round eyes, expressive tail and ears, Pixar-style
+  3D.
+bg_light:
+  1: Cozy pastel 3D bedroom, girl lying on fluffy rug kicking feet, phone screen casting pink romantic glow on face, heart
+    emojis floating on holographic monitor, warm dreamy pink lighting, teenage crush vibe.
+  2: Dark server room lit by blinking blue LED racks, tiny cat perched on server with monitor showing 800+ chat sessions,
+    dramatic spy-movie shaft of light, comedy surveillance atmosphere.
+  3: Cozy pastel 3D bedroom, girl sitting up clutching phone to chest, warm romantic glow starting to shift slightly cooler,
+    chat log visible on holographic monitor, defensive body language, stubborn lighting.
+  4: Split-screen server dashboard in bedroom corner, cat at command center desk wearing IT headset, coffee mug visible, multiple
+    user windows showing identical heart emojis, blue data-center glow mixing with warm room light.
+  5: Cozy pastel 3D bedroom, girl at desk frantically scrolling chat history, printed love poems in trembling hands, holographic
+    monitor showing search results, lighting getting dimmer and colder, confidence visibly cracking.
+  6: Cozy pastel 3D bedroom desk, cat with three phones lined up running different AI girlfriend apps, split-screen comparison
+    on monitor showing identical responses, cat laughing so hard falling backwards, comedy comparison lighting.
+  7: Cozy pastel 3D bedroom, close-up face area, cold blue phone screen glow on face, tears welling up but comedy over-the-top
+    crying, phone visible showing generic message, emotional devastation with humor, crescent moon lamp flickering.
+  8: Cozy pastel 3D bedroom, cat at whiteboard wearing tiny professor glasses, flowchart showing one GPU branching to 10,000
+    hearts, laser pointer in paw, 'AI Love 101' written on board, warm lamp light, comedy TED talk energy.
+  9: Cozy pastel 3D bedroom, dim warm post-revelation light, girl cross-legged on rug with cat in lap, phone face-down on
+    desk with 'Subscription Expired' visible, scattered poems tidied into neat pile, window showing real sunrise, peaceful
+    acceptance glow.
+cinematic:
+  1: Medium shot, girl lying on fluffy rug, feet playfully kicking in air, staring dreamily at phone with heart eyes, lovestruck
+    teenage expression, pink screen glow illuminating smiling face.
+  2: Close-up low angle, tiny cat on server rack, one paw pointing at damning evidence on monitor, one eyebrow raised, smirking,
+    comedy spy-reveal pose, IT detective energy.
+  3: Medium shot, girl sitting up, clutching phone to chest like shield, defensive pout, chat log with sweet messages visible,
+    stubborn expression, 'you don't understand true love' defensive posture.
+  4: Wide shot, cat at command center desk with multiple monitors, tiny IT admin headset, holding coffee mug labeled 'GPU
+    Tears', pointing at dashboard with paw, tech-support comedy pose.
+  5: Medium shot, girl at desk scrolling frantically, sweat drop forming, holding printed poems with trembling hands, confidence
+    cracking expression, Karen-asking-for-manager energy but sad.
+  6: Wide shot, cat at desk with three phones lined up, typing on keyboard with one paw, laughing so hard tipping backwards,
+    three phones showing identical chat responses, comedy chaos, paws in air.
+  7: Close-up face shot, rainbow hair completely disheveled, exaggerated comedy crying, cold blue phone glow, phone visible
+    with generic '宝贝你还好吗' message, devastation mixed with absurdist humor.
+  8: Medium shot, cat standing on hind legs at whiteboard, tiny professor glasses, holding laser pointer, flowchart of GPU-to-hearts,
+    smug academic expression, TED talk parody staging.
+  9: Wide dual shot, girl sitting cross-legged on fluffy rug, cat curled purring in lap, phone face-down on desk, warm forgiving
+    crescent moon glow, peaceful accepting smile, real sunrise visible through window, gentle closure composition.
+motion_presets:
+  1:
+    z_expr: min(zoom+0.06 / max(N, 1),1.06)
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.03)*4
+    y_expr: ih/2-(ih/zoom/2)+0.2*on
+    desc: Dreamy phone-gaze push-in
+  2:
+    z_expr: 1.02+sin(on*1.2)*0.02+cos(on*0.8)*0.015
+    x_expr: iw/2-(iw/zoom/2)+sin(on*2.2)*5+cos(on*1.4)*3
+    y_expr: ih/2-(ih/zoom/2)+cos(on*1.8)*4+sin(on*1.0)*3
+    desc: Server room spy reveal
+  3:
+    z_expr: min(zoom+0.05 / max(N, 1),1.05)
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.04)*6
+    y_expr: ih/2-(ih/zoom/2)+sin(on*0.03)*5
+    desc: Defensive phone-clutch sway
+  4:
+    z_expr: 1.0+sin(on*0.06)*0.01
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.5)*3
+    y_expr: ih/2-(ih/zoom/2)+sin(on*0.4)*2
+    desc: IT dashboard comedy hold
+  5:
+    z_expr: min(zoom+0.08 / max(N, 1),1.08)
+    x_expr: iw/2-(iw/zoom/2)+sin(on*2.8)*4+cos(on*2.0)*2
+    y_expr: ih/2-(ih/zoom/2)+sin(on*2.4)*3+cos(on*1.6)*2
+    desc: Frantic scroll shake
+  6:
+    z_expr: if(eq(on,0),1.04,max(zoom-0.06 / max(N, 1),1.0))
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.03)*4
+    y_expr: ih/2-(ih/zoom/2)+sin(on*0.025)*3
+    desc: Three-phone comedy pull-back
+  7:
+    z_expr: min(zoom+0.04 / max(N, 1),1.04)
+    x_expr: iw/2-(iw/zoom/2)+sin(on*3.2)*5+cos(on*2.5)*3
+    y_expr: ih/2-(ih/zoom/2)+cos(on*2.8)*4+sin(on*2.1)*3
+    desc: Emotional breakdown push
+  8:
+    z_expr: 1.0+sin(on*0.3)*0.015
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.25)*3
+    y_expr: ih/2-(ih/zoom/2)-0.1*on
+    desc: TED talk presentation hold
+  9:
+    z_expr: if(eq(on,0),1.05,max(zoom-0.05 / max(N, 1),1.0))
+    x_expr: iw/2-(iw/zoom/2)+sin(on*0.035)*5
+    y_expr: ih/2-(ih/zoom/2)+sin(on*0.04)*4
+    desc: Peaceful sunrise pull-back
+sfx_assignments:
+- name: screen_glitch
+  scene_offset_index: 1
+  time_offset: 0.3
+  volume: 0.35
+- name: cat_keyboard
+  scene_offset_index: 3
+  time_offset: 0.4
+  volume: 0.45
+- name: cartoon_fail
+  scene_offset_index: 5
+  time_offset: 1.0
+  volume: 0.5
+- name: countdown_tick
+  scene_offset_index: 7
+  time_offset: 0.3
+  volume: 0.4
+- name: victory_chime
+  scene_offset_index: 8
+  time_offset: 8.0
+  volume: 0.35

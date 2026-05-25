@@ -1,0 +1,141 @@
+"""
+Episode {{ episode_num }} Voiceover Generator — {{ episode_title }}
+Reads 脚本.json, generates TTS via GPT-SoVITS, post-processes audio.
+"""
+import os
+import sys
+import json
+import numpy as np
+import soundfile as sf
+
+from rainbow_cat_pipeline.config import load_config
+from rainbow_cat_pipeline.audio.cleanup import clean_output
+from rainbow_cat_pipeline.audio.benchmark import run_benchmark
+
+# ===== Episode setup =====
+BASE = r"{{ episode_dir }}"
+config = load_config(os.path.dirname(BASE))
+ep = config.episode_paths(BASE)
+
+SCRIPT_FILE = ep["script"]
+OUTPUT_DIR = ep["audio"]
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+# ===== GPT-SoVITS paths =====
+GPT_ROOT = config.tts.gpt_root
+if GPT_ROOT and not GPT_ROOT.startswith("."):
+    GPT_ROOT_ABS = os.path.join(config.project_root, GPT_ROOT) if not os.path.isabs(GPT_ROOT) else GPT_ROOT
+    GPT_INNER = os.path.join(GPT_ROOT_ABS, "GPT_SoVITS")
+    sys.path.insert(0, GPT_ROOT_ABS)
+    sys.path.insert(0, GPT_INNER)
+else:
+    print("WARNING: TTS_GPT_ROOT not configured. GPT-SoVITS must be on PYTHONPATH.")
+    GPT_ROOT_ABS = "."
+
+REF_AUDIO_PATH = os.path.join(config.project_root, config.tts.ref_audio) if config.tts.ref_audio else ""
+GOLDEN_REF_PATH = os.path.join(config.project_root, config.tts.golden_ref) if config.tts.golden_ref else ""
+
+TTS_PARAMS = {
+    "top_k": config.tts.top_k,
+    "top_p": config.tts.top_p,
+    "temperature": config.tts.temperature,
+    "speed_factor": config.tts.speed_factor,
+    "seed": config.tts.seed,
+    "batch_size": config.tts.batch_size,
+    "parallel_infer": config.tts.parallel_infer,
+    "repetition_penalty": config.tts.repetition_penalty,
+    "text_split_method": config.tts.text_split_method,
+}
+
+
+def main():
+    with open(SCRIPT_FILE, "r", encoding="utf-8") as f:
+        script = json.load(f)
+
+    scenes = script["scenes"]
+    dialogue_scenes = [s for s in scenes if s.get("dialogue", "").strip()]
+
+    print(f"Episode {script['episode']}: {script['title']}")
+    print(f"Dialogue scenes: {len(dialogue_scenes)}")
+    print(f"TTS device: {config.tts.device}")
+    print(f"Reference audio: {REF_AUDIO_PATH}")
+    print()
+
+    # Import GPT-SoVITS TTS (requires the GPT-SoVITS repo on PYTHONPATH)
+    try:
+        from TTS_infer_pack import TTS
+    except ImportError:
+        print("ERROR: GPT-SoVITS not found. Install from https://github.com/RVC-Boss/GPT-SoVITS")
+        print(f"Current GPT_ROOT: {GPT_ROOT_ABS}")
+        sys.exit(1)
+
+    tts = TTS(
+        device=config.tts.device,
+        is_half=config.tts.is_half,
+        version=config.tts.version,
+        t2s_weights_path=os.path.join(GPT_ROOT_ABS, config.tts.t2s_weights) if config.tts.t2s_weights else "",
+        vits_weights_path=os.path.join(GPT_ROOT_ABS, config.tts.vits_weights) if config.tts.vits_weights else "",
+        bert_base_path=os.path.join(GPT_ROOT_ABS, config.tts.bert_base) if config.tts.bert_base else "",
+        cnhuhbert_base_path=os.path.join(GPT_ROOT_ABS, config.tts.cnhhubert_base) if config.tts.cnhhubert_base else "",
+    )
+
+    generated = []
+    for scene in dialogue_scenes:
+        sid = scene["id"]
+        dialogue = scene["dialogue"].strip()
+        out_raw = os.path.join(OUTPUT_DIR, f"scene_{sid:02d}_raw.wav")
+        out_clean = os.path.join(OUTPUT_DIR, f"scene_{sid:02d}.wav")
+
+        print(f"Scene {sid:02d}: \"{dialogue[:60]}...\" ({len(dialogue)} chars)")
+
+        try:
+            tts.run(
+                ref_audio_path=REF_AUDIO_PATH,
+                prompt_text=config.tts.prompt_text,
+                prompt_lang=config.tts.prompt_lang,
+                text=dialogue,
+                text_lang="zh",
+                output_path=out_raw,
+                **TTS_PARAMS,
+            )
+        except Exception as e:
+            print(f"  TTS ERROR: {e}")
+            continue
+
+        dur = sf.info(out_raw).duration
+        print(f"  Raw: {dur:.1f}s")
+
+        # Post-process
+        clean_output(out_raw, out_clean)
+        clean_dur = sf.info(out_clean).duration
+        print(f"  Clean: {clean_dur:.1f}s")
+        generated.append(sid)
+
+    # Concatenate all dialogue scenes
+    if len(generated) > 1:
+        print(f"\nConcatenating {len(generated)} scenes...")
+        all_audio = []
+        sr = None
+        for sid in generated:
+            a, s = sf.read(os.path.join(OUTPUT_DIR, f"scene_{sid:02d}.wav"))
+            if sr is None:
+                sr = s
+            all_audio.append(a if a.ndim == 1 else a.mean(axis=1))
+
+        combined = np.concatenate(all_audio)
+        combined_path = os.path.join(OUTPUT_DIR, "full_voiceover.wav")
+        sf.write(combined_path, combined.astype(np.float32), sr)
+        print(f"  Full voiceover: {len(combined)/sr:.1f}s -> {combined_path}")
+
+    # Benchmark against golden reference
+    if GOLDEN_REF_PATH and os.path.exists(GOLDEN_REF_PATH) and generated:
+        print(f"\nBenchmarking against golden reference...")
+        first_clean = os.path.join(OUTPUT_DIR, f"scene_{generated[0]:02d}.wav")
+        run_benchmark(first_clean, GOLDEN_REF_PATH)
+
+    print(f"\nDone! {len(generated)}/{len(dialogue_scenes)} dialogue scenes generated.")
+    print(f"Output: {OUTPUT_DIR}")
+
+
+if __name__ == "__main__":
+    main()

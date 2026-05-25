@@ -1,0 +1,29 @@
+# Credentials and local config
+.env
+.env.local
+*.env
+rainbow_cat_config.yaml
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+*.egg
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Episode output (large files)
+_talking_head/
+_temp_build/
+配音分场景/
+分镜图/
+*.mp4
+!examples/*.mp4
